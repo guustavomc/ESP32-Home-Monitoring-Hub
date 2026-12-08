@@ -110,7 +110,7 @@ Below is a general wiring guide for connecting the sensors and display to the ES
 
 **Notes**:
 - Ensure a common ground (GND) for all components.
-- The SHT41 runs on 3.3V. It replaces the DHT11, so GPIO 2 is no longer used.
+- The I2C sensors (SHT41, AHT20 + BMP280, BH1750) run on 3.3V and share GPIO 21 (SDA) and GPIO 22 (SCL).
 - Power the sensors and display with 3.3V or 5V as per their specifications.
 - Verify pin assignments in the code before wiring.
 - Wire each button between 3.3V and its GPIO, with a 10kΩ resistor from that GPIO to GND. Without it the pin floats when the button is released and presses are missed (GPIO 34 has no internal pull resistors, so the external one is required).
@@ -153,7 +153,6 @@ The project used as a base multiple example projects from the community, example
 - [Display ST7789](https://github.com/adafruit/Adafruit-ST7735-Library/blob/master/examples/graphicstest_st7789/graphicstest_st7789.ino) - Display example
 - [Sensor BH1750](https://randomnerdtutorials.com/esp32-bh1750-ambient-light-sensor/) - For BH1750 sensors
 - [Sensor BMP280](https://circuitdigest.com/microcontroller-projects/interfacing-bmp280-sensor-with-arduino) - For BMP280 sensor
-- [Sensor DHT11](https://blog.eletrogate.com/sensores-dht11-dht22/) - For DHT11 sensor (used before the SHT41)
 - [Sensor SHT41](https://randomnerdtutorials.com/esp32-sht41-temperature-humidity-arduino/) - For SHT41 sensor
 - [Sensor AHT20](https://github.com/adafruit/Adafruit_AHTX0) - For AHT20 sensor (on the AHT20 + BMP280 combo board)
 - [Sensor PIR Motion](https://randomnerdtutorials.com/arduino-with-pir-motion-sensor/) - For PIR Motion Sensor
