@@ -7,6 +7,7 @@
 
 #include <Adafruit_Sensor.h>                       
 #include <Adafruit_SHT4x.h>
+#include <Adafruit_AHTX0.h>
 
 #include <Adafruit_BMP280.h>
 
@@ -32,12 +33,20 @@ Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
 
 BH1750 lightMeter;
 
-// SHT41 (I2C, address 0x44) shares the I2C bus with the BH1750 and BMP280
+// SHT41 (I2C, address 0x44) — primary temperature & humidity
 Adafruit_SHT4x sht4;
 bool shtAvailable = false;
 
-#define BMP280_ADDRESS 0x76
+// AHT20 (I2C, address 0x38) — fallback temperature & humidity (on AHT20+BMP280 board)
+Adafruit_AHTX0 aht;
+bool ahtAvailable = false;
+
+// BMP280 (I2C, 0x77 on most AHT20+BMP280 boards, or 0x76 standalone)
+#define BMP280_ADDR_PRIMARY   0x77
+#define BMP280_ADDR_SECONDARY 0x76
 Adafruit_BMP280 bmp;
+uint8_t bmpAddress = BMP280_ADDR_PRIMARY;
+bool bmpAvailable = false;
 //SCK (SCL Pin)	  - GPIO 22
 //SDI (SDA pin)	  - GPIO 21
 
@@ -64,6 +73,12 @@ struct SHT41Data {
   float humidity;
 };
 
+// Define struct globally for AHT20 data
+struct AHT20Data {
+  float temperature;
+  float humidity;
+};
+
 // Define struct globally for BH1750 data
 struct BH1750Data{
   float light;
@@ -76,8 +91,8 @@ struct BMP280Data{
   float altitude;
 };
 
-uint8_t displayMode = 0;          // 0 = Main, 1 = SHT41, 2 = BH1750, 3 = BMP280
-const uint8_t MAX_MODES = 4;
+uint8_t displayMode = 0;          // 0 = Main, 1 = SHT41, 2 = AHT20, 3 = BH1750, 4 = BMP280
+const uint8_t MAX_MODES = 5;
 
 // Buttons
 #define activateDisplayButton 34
@@ -92,12 +107,12 @@ unsigned long sensorReadDelay = 5000;
 unsigned long previousMillis = 0;
 bool newSensorData = false;  // Tracks if new sensor data is available
 bool currentDisplayState = false;  // Tracks if display is currently active
-bool bmpAvailable = false;
 
 #define MQTT_STATUS_TOPIC "home/hub/status"
 
 MainData lastMainData = {NAN, NAN, NAN, NAN, NAN};
 SHT41Data lastSHT41Data = {NAN, NAN};
+AHT20Data lastAHT20Data = {NAN, NAN};
 BH1750Data lastBH1750Data = {NAN};
 BMP280Data lastBMP280Data = {NAN, NAN, NAN};
 
@@ -164,6 +179,24 @@ const char* resetReasonName(esp_reset_reason_t reason) {
   }
 }
 
+bool initBMP280() {
+  if (bmp.begin(BMP280_ADDR_PRIMARY)) {
+    bmpAddress = BMP280_ADDR_PRIMARY;
+  } else if (bmp.begin(BMP280_ADDR_SECONDARY)) {
+    bmpAddress = BMP280_ADDR_SECONDARY;
+  } else {
+    return false;
+  }
+
+  bmp.setSampling(Adafruit_BMP280::MODE_NORMAL,
+                  Adafruit_BMP280::SAMPLING_X2,
+                  Adafruit_BMP280::SAMPLING_X16,
+                  Adafruit_BMP280::FILTER_X16,
+                  Adafruit_BMP280::STANDBY_MS_500);
+  delay(50);   // allow first conversion to complete after init/replug
+  return true;
+}
+
 void setup(void) {
 
   Serial.begin(9600);
@@ -186,7 +219,7 @@ void setup(void) {
   // I2C devices
   Wire.begin();
 
-  // SHT41
+  // SHT41 (primary temp/humidity)
   shtAvailable = sht4.begin(&Wire);
   if (!shtAvailable) {
     Serial.println(F("Could not find a valid SHT41 sensor! Continuing without it."));
@@ -196,23 +229,26 @@ void setup(void) {
     sht4.setHeater(SHT4X_NO_HEATER);
   }
 
+  // AHT20 (fallback temp/humidity)
+  ahtAvailable = aht.begin(&Wire);
+  if (!ahtAvailable) {
+    Serial.println(F("Could not find a valid AHT20 sensor! Continuing without it."));
+  }
+
   configTime(NTP_UTC_OFFSET_SEC, 0, "pool.ntp.org");
   Serial.println("Waiting for NTP sync...");
 
   // BH1750
   lightMeter.begin();
 
-  // BMP280
-  bmpAvailable = bmp.begin(BMP280_ADDRESS);
+  // BMP280 (tries 0x77 first, then 0x76)
+  bmpAvailable = initBMP280();
   if (!bmpAvailable) {
     Serial.println(F("Could not find a valid BMP280 sensor! Continuing without it."));
   } 
   else {
-    bmp.setSampling(Adafruit_BMP280::MODE_NORMAL,
-                    Adafruit_BMP280::SAMPLING_X2,
-                    Adafruit_BMP280::SAMPLING_X16,
-                    Adafruit_BMP280::FILTER_X16,
-                    Adafruit_BMP280::STANDBY_MS_500);
+    Serial.print(F("BMP280 found at 0x"));
+    Serial.println(bmpAddress, HEX);
   }
   
   //Initial Sensor read
@@ -283,26 +319,32 @@ void loop() {
 
 void updateIndividualSensorData(){
   lastSHT41Data = readSHT41Data();
+  lastAHT20Data = readAHT20Data();
   lastBH1750Data = readBH1750Data();
   lastBMP280Data = readBMP280Data();
   updateMainData();
 }
 
 void updateMainData(){
-  float shtTemp = lastSHT41Data.temperature;
-  float bmpTemp = lastBMP280Data.temperature;
-
-  if (!isnan(shtTemp) && !isnan(bmpTemp)) {
-    lastMainData.temperature = (shtTemp + bmpTemp) / 2;
+  // Temperature priority: SHT41 (primary) -> AHT20 (fallback) -> BMP280 (last resort)
+  if (!isnan(lastSHT41Data.temperature)) {
+    lastMainData.temperature = lastSHT41Data.temperature;
   } 
-  else if (!isnan(bmpTemp)) {
-    lastMainData.temperature = bmpTemp;
+  else if (!isnan(lastAHT20Data.temperature)) {
+    lastMainData.temperature = lastAHT20Data.temperature;
   } 
   else {
-    lastMainData.temperature = shtTemp;   // may still be NAN if both failed
+    lastMainData.temperature = lastBMP280Data.temperature;   // may still be NAN if all failed
   }
 
-  lastMainData.humidity = lastSHT41Data.humidity;
+  // Humidity priority: SHT41 (primary) -> AHT20 (fallback)
+  if (!isnan(lastSHT41Data.humidity)) {
+    lastMainData.humidity = lastSHT41Data.humidity;
+  } 
+  else {
+    lastMainData.humidity = lastAHT20Data.humidity;          // may still be NAN if both failed
+  }
+
   lastMainData.light = lastBH1750Data.light;
   lastMainData.pressure = lastBMP280Data.pressure;
   lastMainData.altitude = lastBMP280Data.altitude;
@@ -370,10 +412,13 @@ void tftPrintCurrentPage() {
     case 1:  
       tftPrintSHT41Data();      
       break;
-    case 2:  
-      tftPrintBH1750Data();     
+    case 2:
+      tftPrintAHT20Data();
       break;
     case 3:  
+      tftPrintBH1750Data();     
+      break;
+    case 4:  
       tftPrintBMP280Data();     
       break;
   }
@@ -400,6 +445,35 @@ SHT41Data readSHT41Data(){
   if (!sht4.getEvent(&humidEvent, &tempEvent) ||
       isnan(tempEvent.temperature) || isnan(humidEvent.relative_humidity)) {
     Serial.println("Error reading SHT41 temperature and humidity data");
+    shtAvailable = false;
+    return data;
+  }
+
+  data.temperature = tempEvent.temperature;
+  data.humidity = humidEvent.relative_humidity;
+  return data;
+}
+
+AHT20Data readAHT20Data(){
+  AHT20Data data;
+  data.temperature = NAN;
+  data.humidity = NAN;
+
+  if (!ahtAvailable) {
+    // Retry in case the sensor was connected after boot
+    ahtAvailable = aht.begin(&Wire);
+    if (!ahtAvailable) {
+      Serial.println("AHT20 not found, skipping fallback temperature and humidity");
+      return data;
+    }
+  }
+
+  sensors_event_t humidEvent;
+  sensors_event_t tempEvent;
+  if (!aht.getEvent(&humidEvent, &tempEvent) ||
+      isnan(tempEvent.temperature) || isnan(humidEvent.relative_humidity)) {
+    Serial.println("Error reading AHT20 temperature and humidity data");
+    ahtAvailable = false;
     return data;
   }
 
@@ -424,18 +498,42 @@ BH1750Data readBH1750Data(){
 
 BMP280Data readBMP280Data(){
   BMP280Data data;
+  data.temperature = NAN;
+  data.pressure = NAN;
+  data.altitude = NAN;
+
   if (!bmpAvailable) {
-    data.temperature = NAN;
-    data.pressure = NAN;
-    data.altitude = NAN;
+    // Retry in case the sensor was connected after boot
+    bmpAvailable = initBMP280();
+    if (!bmpAvailable) {
+      Serial.println("BMP280 not found, skipping pressure and altitude");
+      return data;
+    }
+  }
+
+  // Verify the sensor still ACKs on I2C so a loose wire doesn't return stale/bogus readings
+  Wire.beginTransmission(bmpAddress);
+  if (Wire.endTransmission() != 0) {
+    Serial.println("Error reading BMP280 data (I2C disconnected)");
+    bmpAvailable = false;
     return data;
   }
 
-  data.temperature = bmp.readTemperature();
-  data.pressure = bmp.readPressure();
-  data.altitude = bmp.readAltitude(1013.25);
-  return data;
+  float temperature = bmp.readTemperature();
+  float pressure = bmp.readPressure();
+  float altitude = bmp.readAltitude(1013.25);
+
+  if (isnan(temperature) || isnan(pressure) || pressure <= 0) {
+    Serial.println("Error reading BMP280 pressure and altitude data");
+    bmpAvailable = false;
+    return data;
   }
+
+  data.temperature = temperature;
+  data.pressure = pressure;
+  data.altitude = altitude;
+  return data;
+}
 
 void tftPrintDisplayHeader(){
   tft.setTextWrap(false);
@@ -517,6 +615,23 @@ void tftPrintSHT41Data(){
   
   tft.print("Humid.: ");
   tft.print(lastSHT41Data.humidity);
+  tft.println(" %");
+}
+
+void tftPrintAHT20Data(){
+  tft.setTextWrap(false);
+  tft.setCursor(0, 35);
+  tft.setTextColor(ST77XX_WHITE);
+  tft.setTextSize(2);
+
+  tft.println("AHT20 Sensor");
+
+  tft.print("Temp.: ");
+  tft.print(lastAHT20Data.temperature);  
+  tft.println(" *C");
+  
+  tft.print("Humid.: ");
+  tft.print(lastAHT20Data.humidity);
   tft.println(" %");
 }
 

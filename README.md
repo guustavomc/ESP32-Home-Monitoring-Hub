@@ -27,8 +27,8 @@ The ESP32 Home Monitoring Hub is a versatile IoT project that leverages the ESP3
 
 ## Hardware Requirements
 - **ESP32 Development Board** (e.g., ESP32-WROOM-32)
-- **SHT41 Sensor** (I2C, for temperature and humidity)
-- **BMP280 Sensor** (for atmospheric pressure and temperature)
+- **SHT41 Sensor** (I2C, primary temperature and humidity)
+- **AHT20 + BMP280 Sensor** (I2C, atmospheric pressure, altitude, and fallback temperature/humidity)
 - **BH1750 Sensor** (for light intensity)
 - **ST7789 TFT Display** (240x280 SPI TFT display)
 - Jumper wires
@@ -52,6 +52,7 @@ The ESP32 Home Monitoring Hub is a versatile IoT project that leverages the ESP3
    - Open the Arduino IDE Library Manager and install the following libraries:
      - `Adafruit_Sensor`
      - `Adafruit SHT4x Library`
+     - `Adafruit AHTX0`
      - `Adafruit_BMP280_Library`
      - `BH1750`
      - `Adafruit_ST7735_Library`
@@ -94,8 +95,8 @@ Below is a general wiring guide for connecting the sensors and display to the ES
 |-----------------|-----------|------------------------------------|
 | SHT41 (SDA)     | GPIO 21   | I2C SDA (shared I2C bus, address 0x44) |
 | SHT41 (SCL)     | GPIO 22   | I2C SCL (shared I2C bus)           |
-| BMP280 (SDA)    | GPIO 21   | I2C SDA                            |
-| BMP280 (SCL)    | GPIO 22   | I2C SCL                            |
+| AHT20 + BMP280 (SDA) | GPIO 21 | I2C SDA (shared I2C bus; AHT20 at 0x38, BMP280 at 0x77 or 0x76) |
+| AHT20 + BMP280 (SCL) | GPIO 22 | I2C SCL (shared I2C bus)      |
 | BH1750 (SDA)    | GPIO 21   | I2C SDA (shared I2C bus)           |
 | BH1750 (SCL)    | GPIO 22   | I2C SCL (shared I2C bus)           |
 | ST7789 (TFT_CS) | GPIO 14   | Chip Select                        |
@@ -117,17 +118,17 @@ Below is a general wiring guide for connecting the sensors and display to the ES
 ## Usage
 1. Power the ESP32 via USB or an external power source.
 2. The ST7789 display will show real-time data from the connected sensors:
-   - **Temperature** and **Humidity** from the SHT41.
-   - **Atmospheric Pressure** (and optional temperature) from the BMP280.
+   - **Temperature** and **Humidity** from the SHT41 (primary), falling back to the AHT20 (and BMP280 for temperature as a last resort) if the SHT41 is unavailable.
+   - **Atmospheric Pressure** and **Altitude** from the BMP280.
    - **Light Intensity** (in lux) from the BH1750.
 3. Button connected to GPIO 34 will switch On and Off the display.
-4. Button connected to GPIO 33 will alter from data summary to specific sensor data.
+4. Button connected to GPIO 33 will alter from data summary to specific sensor data (Main, SHT41, AHT20, BH1750, BMP280).
 5. The dot next to the display header shows the MQTT connection: green = connected, red = disconnected.
 6. Every 5 seconds the readings are published to `MQTT_TOPIC`, once NTP has synced:
    ```json
    {"timestamp":"2026-10-19T14:30:00-03:00","temperature":23.4,"humidity":55.0,"light":312.5,"pressure":1013.25,"altitude":12.3}
    ```
-   Temperature is the average of the SHT41 and BMP280 (or whichever one is working), pressure is in hPa, and a failed sensor reading is sent as `null`.
+   Temperature uses SHT41 → AHT20 → BMP280 priority and humidity uses SHT41 → AHT20 priority; pressure is in hPa, and any reading whose sensors all failed is sent as `null`.
 7. The hub's status is published to `home/hub/status` as a retained message: `online` when it connects, and `offline` from the broker (MQTT last will) about 20–25 s after the hub disappears. To watch it:
    ```bash
    docker compose exec mosquitto mosquitto_sub -t home/hub/status -v
@@ -141,6 +142,7 @@ Below is a general wiring guide for connecting the sensors and display to the ES
 The project relies on the following open-source libraries:
 - [Adafruit_Sensor](https://github.com/adafruit/Adafruit_Sensor) - Base library for Adafruit sensors
 - [Adafruit_SHT4X](https://github.com/adafruit/Adafruit_SHT4X) - For the SHT41 temperature and humidity sensor
+- [Adafruit_AHTX0](https://github.com/adafruit/Adafruit_AHTX0) - For the AHT20 fallback temperature and humidity sensor
 - [Adafruit_BMP280_Library](https://github.com/adafruit/Adafruit_BMP280_Library) - For BMP280 pressure sensor
 - [BH1750](https://github.com/claws/BH1750) - For BH1750 light sensor
 - [Adafruit_ST7735_Library](https://github.com/adafruit/Adafruit-ST7735-Library) - ST77xx driver, used for the ST7789 TFT display
@@ -153,6 +155,7 @@ The project used as a base multiple example projects from the community, example
 - [Sensor BMP280](https://circuitdigest.com/microcontroller-projects/interfacing-bmp280-sensor-with-arduino) - For BMP280 sensor
 - [Sensor DHT11](https://blog.eletrogate.com/sensores-dht11-dht22/) - For DHT11 sensor (used before the SHT41)
 - [Sensor SHT41](https://randomnerdtutorials.com/esp32-sht41-temperature-humidity-arduino/) - For SHT41 sensor
+- [Sensor AHT20](https://github.com/adafruit/Adafruit_AHTX0) - For AHT20 sensor (on the AHT20 + BMP280 combo board)
 - [Sensor PIR Motion](https://randomnerdtutorials.com/arduino-with-pir-motion-sensor/) - For PIR Motion Sensor
 - [MQTT Client](https://github.com/plapointe6/EspMQTTClient/blob/master/examples/SimpleMQTTClient/SimpleMQTTClient.ino) - For MQTT
 
