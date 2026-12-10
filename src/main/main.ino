@@ -255,16 +255,18 @@ void setup(void) {
   updateIndividualSensorData();
   newSensorData = true;  // Flag initial data
 
-  // Watchdog: reboot if loop() stops running
+  // Watchdog: reboot if loop() stops running (keep Core 0 idle task watched too)
   esp_task_wdt_config_t wdtConfig = {
     .timeout_ms = WDT_TIMEOUT_MS,
-    .idle_core_mask = 0,
+    .idle_core_mask = (1 << 0),
     .trigger_panic = true,
   };
-  if (esp_task_wdt_init(&wdtConfig) == ESP_ERR_INVALID_STATE) {
-    esp_task_wdt_reconfigure(&wdtConfig);   // already started by the Arduino core
+  if (esp_task_wdt_reconfigure(&wdtConfig) == ESP_ERR_INVALID_STATE) {
+    esp_task_wdt_init(&wdtConfig);          // fallback if TWDT wasn't started by the core
   }
-  esp_task_wdt_add(NULL);                   // watch the task running loop()
+  if (esp_task_wdt_status(NULL) == ESP_ERR_NOT_FOUND) {
+    esp_task_wdt_add(NULL);                 // watch the task running loop()
+  }
 
 }
 
