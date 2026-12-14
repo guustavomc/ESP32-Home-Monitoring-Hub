@@ -21,6 +21,7 @@ The ESP32 Home Monitoring Hub is a versatile IoT project that leverages the ESP3
 - Publishes sensor readings as JSON over MQTT (Wi-Fi), with NTP timestamps.
 - Keeps running when a sensor fails: missing readings are sent as `null`.
 - Reports its online/offline status over MQTT, and recovers on its own: a watchdog reboots it if the firmware hangs or MQTT stays disconnected.
+- Supports Over-The-Air (OTA) firmware updates over Wi-Fi directly from the Arduino IDE.
 - Easy-to-use interface for home monitoring applications.
 - Modular design supporting multiple sensors.
 - Low-power operation suitable for continuous monitoring.
@@ -78,6 +79,9 @@ The ESP32 Home Monitoring Hub is a versatile IoT project that leverages the ESP3
 
    // NTP: UTC offset in seconds (e.g. -10800 for BRT/GMT-3)
    #define NTP_UTC_OFFSET_SEC -10800
+
+   // OTA: password required to flash new firmware over Wi-Fi
+   #define OTA_PASSWORD  "your-ota-password"
    ```
 
 5. **Upload the code**:
@@ -137,6 +141,10 @@ Below is a general wiring guide for connecting the sensors and display to the ES
    - A hardware watchdog reboots the ESP32 if `loop()` stops running for 30 s.
    - If MQTT stays disconnected for 5 minutes, the hub restarts itself.
    - At boot, the Serial Monitor prints the reason for the last restart (e.g. `Reset reason: brownout (power dip)`), which helps diagnose dropouts. A brownout usually points to a weak USB cable or power supply.
+9. **OTA updates:**
+   - Flash the OTA-enabled firmware once over USB (using an OTA-capable partition scheme such as Arduino IDE's default `Default 4MB with spiffs`).
+   - For future updates, make sure your computer and the ESP32 are on the same Wi-Fi network, pick the network port (`ESP32SensorHub at <IP>`) under **Tools → Port** in the Arduino IDE, click **Upload**, and enter `OTA_PASSWORD`.
+   - OTA starts as soon as Wi-Fi connects (even if the MQTT broker is unreachable), and resets the watchdog during upload so slow transfers don't trigger a reboot.
 
 ## Libraries Used
 The project relies on the following open-source libraries:
@@ -168,7 +176,7 @@ The following features are planned to enhance the ESP32 Home Monitoring Hub:
 - **Point to the Raspberry Pi**: change `MQTT_BROKER` to the Pi's IP once the backend stack moves there.
 - **PIR motion sensor**: wake the display and log room occupancy.
 - **Alerts**: notifications when readings cross thresholds (e.g., high humidity).
-- **OTA updates**: flash new firmware over Wi-Fi.
+- ~~**OTA updates**~~: Done. Supports password-protected `ArduinoOTA` firmware updates over Wi-Fi with watchdog handling.
 
 ## Contributing
 Contributions are welcome! To contribute:
