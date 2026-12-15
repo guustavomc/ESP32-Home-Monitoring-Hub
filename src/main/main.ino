@@ -13,6 +13,7 @@
 
 #include "config.h"
 #include <WiFi.h>
+#include <ArduinoOTA.h>
 #include <EspMQTTClient.h>
 #include <time.h>
 
@@ -109,6 +110,10 @@ bool newSensorData = false;  // Tracks if new sensor data is available
 bool currentDisplayState = false;  // Tracks if display is currently active
 
 #define MQTT_STATUS_TOPIC "home/hub/status"
+#define OTA_HOSTNAME      "ESP32SensorHub"
+
+bool otaInitialized = false;
+int lastOtaBucket = -1;
 
 MainData lastMainData = {NAN, NAN, NAN, NAN, NAN};
 SHT41Data lastSHT41Data = {NAN, NAN};
@@ -197,6 +202,66 @@ bool initBMP280() {
   return true;
 }
 
+void setupOTA() {
+  ArduinoOTA.setHostname(OTA_HOSTNAME);
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+
+  ArduinoOTA.onStart([]() {
+    esp_task_wdt_reset();
+    lastConnectedMillis = millis();
+    lastOtaBucket = -1;
+    Serial.println(F("OTA update starting..."));
+    if (currentDisplayState) {
+      tft.fillScreen(ST77XX_BLACK);
+      tft.setCursor(20, 100);
+      tft.setTextColor(ST77XX_YELLOW);
+      tft.setTextSize(2);
+      tft.println("OTA Updating...");
+    }
+  });
+
+  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+    esp_task_wdt_reset();
+    lastConnectedMillis = millis();
+
+    int percent = (total > 0) ? (int)((progress * 100UL) / total) : 0;
+    int bucket = percent / 10;
+    if (bucket != lastOtaBucket) {   // log every 10% (keeps 9600-baud Serial fast)
+      lastOtaBucket = bucket;
+      Serial.print(F("OTA progress: "));
+      Serial.print(percent);
+      Serial.println('%');
+    }
+  });
+
+  ArduinoOTA.onEnd([]() {
+    esp_task_wdt_reset();
+    Serial.println(F("OTA update complete, rebooting..."));
+  });
+
+  ArduinoOTA.onError([](ota_error_t error) {
+    Serial.print(F("OTA error: "));
+    switch (error) {
+      case OTA_AUTH_ERROR:    Serial.println(F("Auth failed"));    break;
+      case OTA_BEGIN_ERROR:   Serial.println(F("Begin failed"));   break;
+      case OTA_CONNECT_ERROR: Serial.println(F("Connect failed")); break;
+      case OTA_RECEIVE_ERROR: Serial.println(F("Receive failed")); break;
+      case OTA_END_ERROR:     Serial.println(F("End failed"));     break;
+      default:                Serial.println(F("Unknown"));        break;
+    }
+    if (currentDisplayState) {
+      tftPrintCurrentPage();
+    }
+  });
+
+  ArduinoOTA.begin();
+  Serial.print(F("OTA ready at "));
+  Serial.print(WiFi.localIP());
+  Serial.print(F(" ("));
+  Serial.print(OTA_HOSTNAME);
+  Serial.println(F(".local)"));
+}
+
 void setup(void) {
 
   Serial.begin(9600);
@@ -273,6 +338,15 @@ void setup(void) {
 void loop() {
   esp_task_wdt_reset();   // "still alive"
   mqttClient.loop();
+
+  // Start OTA once Wi-Fi connects (works even if MQTT broker is unreachable)
+  if (!otaInitialized && mqttClient.isWifiConnected()) {
+    setupOTA();
+    otaInitialized = true;
+  }
+  if (otaInitialized) {
+    ArduinoOTA.handle();
+  }
 
   // Reboot if MQTT has been down for too long
   if (mqttClient.isConnected()) {
